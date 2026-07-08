@@ -1,193 +1,230 @@
-import React, { useState } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
+import { MousePointer2, Scissors, MoveHorizontal, ZoomIn } from 'lucide-react';
 import SmartAudioTimeline from './SmartAudioTimeline';
-import { MousePointer2, Scissors, MoveHorizontal, ZoomIn, FileAudio, Sliders, Play, Pause, Square } from 'lucide-react';
+import EffectsSidebar from './EffectsSidebar';
+import EffectModal from './EffectModal';
 
 const AudioWorkspace = () => {
-  // ✅ 1. المكان الصحيح لجميع الـ States (في أعلى المكون مباشرة)
   const [audioFile, setAudioFile] = useState(null);
   const [audioUrl, setAudioUrl] = useState(null);
-  const [activeTab, setActiveTab] = useState('effects');
+  const [isProcessing, setIsProcessing] = useState(false);
+  const [renderProgress, setRenderProgress] = useState(0);
 
-  // هذه هي حالة الفلاتر الجديدة، يجب أن تكون هنا مع إخوتها
+  const [activeModal, setActiveModal] = useState(null); 
+  const [isPreviewMode, setIsPreviewMode] = useState(false);
+  const [isPreviewLoading, setIsPreviewLoading] = useState(false);
+  
+  // 👻 المشغل الشبحي المستقل (لن يتدخل في مشغل الموجة الرئيسي أبداً)
+  const previewAudioRef = useRef(new Audio());
+  const previewTimeoutRef = useRef(null);
+
+  // حالة الفلاتر الـ 11 الشاملة
   const [activeRackEffects, setActiveRackEffects] = useState({
-    compressor: { active: true, threshold: -20.0, ratio: 5.0 },
-    eq_highpass: { active: true, cutoff: 120.0 },
-    reverb: { active: true, room_size: 0.8, damping: 0.5 }
+    deepfilter: { active: false },
+    noise_gate: { active: false, threshold: -40.0 },
+    de_esser: { active: false, intensity: 50 },
+    de_clicker: { active: false, sensitivity: 50 },
+    compressor: { active: true, threshold: -20.0, ratio: 4.0 },
+    limiter: { active: false, threshold: -0.5 },
+    eq: { active: true, highpass_cutoff: 80, mid_freq: 1000, mid_gain: 0, lowpass_cutoff: 12000 },
+    delay: { active: false, delay_time: 0.3, feedback: 0.3 }, 
+    reverb: { active: false, room_size: 0.5, damping: 0.5 }, 
+    chorus: { active: false, depth: 0.5, rate_hz: 1.5 },
+    flanger: { active: false, depth: 50, feedback: 30 },
+    phaser: { active: false, rate_hz: 1.0, depth: 50 },
+    pitch_shift: { active: false, semitones: 0 },
+    time_stretch: { active: false, speed: 1.0 },
+    stereo_expand: { active: false, width: 100 },
+    stereo_pan: { active: false, pan: 0 },
+    distortion: { active: false, drive: 5.0 },
+    lofi: { active: false, bit_depth: 8 },
+    diagnostics: { active: false, clip_detect: -0.1 },
+    vst_manager: { active: false, plugin_name: 'none' }
   });
 
- // 1. حالة جديدة لمعرفة هل السيرفر يعمل الآن أم لا (لعرض علامة تحميل)
-  const [isProcessing, setIsProcessing] = useState(false);
+  const updateEffectParam = (effectName, paramName, value) => {
+    setActiveRackEffects(prev => {
+      let finalValue = typeof value === 'boolean' || paramName === 'plugin_name' ? value : parseFloat(value);
+      if (typeof finalValue === 'number' && isNaN(finalValue)) finalValue = 0; 
+      return { ...prev, [effectName]: { ...prev[effectName], [paramName]: finalValue } };
+    });
 
-  // 2. دالة الرفع (تكتفي بعرض الملف الخام في المشغل فقط)
+    // 🚀 إعادة إرسال البيانات لسيرفر Python لكي تُطبق الفلاتر الثقيلة فعلياً
+    if (audioFile && isPreviewMode) {
+      clearTimeout(previewTimeoutRef.current);
+      previewTimeoutRef.current = setTimeout(() => { triggerLivePreview(); }, 400); 
+    }
+  };
+
+  const triggerLivePreview = async () => {
+    if (!audioFile) return;
+    setIsPreviewLoading(true);
+    const formData = new FormData();
+    formData.append('audioFile', audioFile); 
+    formData.append('effects', JSON.stringify(activeRackEffects));
+
+    try {
+      const response = await fetch('http://localhost:5000/api/studio/preview', { method: 'POST', body: formData });
+      const data = await response.json();
+      
+      if (data.success && data.previewUrl) {
+        const mainAudio = document.querySelector('audio'); 
+        const ghost = previewAudioRef.current;
+        ghost.src = data.previewUrl;
+        
+        ghost.onloadeddata = () => {
+          if (mainAudio) {
+            ghost.currentTime = mainAudio.currentTime; 
+            if (!mainAudio.paused) ghost.play().catch(e => console.log(e)); 
+          } else {
+            ghost.play().catch(e => console.log(e));
+          }
+          setIsPreviewLoading(false);
+        };
+      }
+    } catch (err) {
+      console.error("Preview failed", err);
+      setIsPreviewLoading(false);
+    }
+  };
+
+  const togglePreviewMode = () => {
+    const mainAudio = document.querySelector('audio');
+    
+    if (!isPreviewMode) {
+      setIsPreviewMode(true);
+      if (mainAudio) {
+        mainAudio.muted = true; // نكتم الصوت الأساسي لكي نسمع المعاينة فقط
+        if (mainAudio.paused) mainAudio.play(); 
+      }
+      triggerLivePreview();
+    } else {
+      setIsPreviewMode(false);
+      if (mainAudio) {
+        mainAudio.currentTime = previewAudioRef.current.currentTime; 
+        mainAudio.muted = false; // نرجع الصوت الأساسي
+      }
+      previewAudioRef.current.pause(); 
+    }
+  };
+
+  const closeModal = () => {
+    const mainAudio = document.querySelector('audio');
+    if (mainAudio) {
+      if (isPreviewMode) mainAudio.currentTime = previewAudioRef.current.currentTime;
+      mainAudio.muted = false;
+    }
+    previewAudioRef.current.pause();
+    setIsPreviewMode(false);
+    setActiveModal(null);
+  };
+
   const handleFileUpload = (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    
     setAudioFile(file);
-    setAudioUrl(URL.createObjectURL(file)); // رسم الموجة الأصلية
+    setAudioUrl(URL.createObjectURL(file));
   };
 
-  // 3. دالة المعالجة (تُستدعى فقط عند الضغط على زر Apply)
   const applyEffects = async () => {
-    if (!audioFile) {
-      alert("Please import an audio file first.");
-      return;
-    }
-
-    setIsProcessing(true); // تشغيل علامة التحميل
+    if (!audioFile) return;
+    setIsProcessing(true);
+    setRenderProgress(10);
     const formData = new FormData();
     formData.append('audioFile', audioFile);
     formData.append('effects', JSON.stringify(activeRackEffects));
 
     try {
-      console.log('Rendering audio with current effects...');
-      const response = await fetch('http://localhost:5000/api/studio/process', {
-        method: 'POST',
-        body: formData,
-      });
-      
-      const data = await response.json();
-      
-      if (data.success && data.fileUrl) {
-        console.log('Success! Replacing with processed audio...');
-        setAudioUrl(data.fileUrl); // تحديث المشغل بالنسخة المعالجة
+      const response = await fetch('http://localhost:5000/api/studio/process', { method: 'POST', body: formData });
+      const initData = await response.json();
+      if (initData.success && initData.jobId) {
+        const pollInterval = setInterval(async () => {
+          const statusRes = await fetch(`http://localhost:5000/api/studio/status/${initData.jobId}`);
+          const statusData = await statusRes.json();
+          if (statusData.success) {
+            if (statusData.status === 'processing') setRenderProgress(statusData.progress || 50);
+            else if (statusData.status === 'completed') {
+              clearInterval(pollInterval);
+              setAudioUrl(statusData.fileUrl);
+              setIsProcessing(false);
+              setRenderProgress(100);
+            } else if (statusData.status === 'failed') {
+              clearInterval(pollInterval);
+              setIsProcessing(false);
+            }
+          }
+        }, 1000);
       }
-    } catch (error) {
-      console.error('Render failed:', error);
-    } finally {
-      setIsProcessing(false); // إيقاف علامة التحميل
-    }
+    } catch (error) { setIsProcessing(false); }
   };
-
-
-
-  // دالة لتحديث قيم الفلاتر ديناميكياً
-  const updateEffectParam = (effectName, paramName, value) => {
-    setActiveRackEffects(prev => ({
-      ...prev,
-      [effectName]: {
-        ...prev[effectName],
-        [paramName]: parseFloat(value)
-      }
-    }));
-  };
-
 
   return (
-    <div className="h-screen w-full bg-[#181818] text-[#cccccc] flex flex-col font-sans overflow-hidden select-none text-[12px]">
+    <div className="flex flex-col h-screen w-full bg-[#1e1e1e] text-white font-sans overflow-hidden relative">
       
-      {/* 🟢 شريط القوائم العلوي (Menu Bar) */}
-      <div className="h-7 bg-[#2d2d2d] border-b border-[#111111] flex items-center px-2 gap-4 text-[11px]">
-        <div className="flex items-center gap-1 mr-4">
-          <span className="font-bold text-white tracking-wide">ORE DAKE</span>
-          <span className="text-[#888888]">Audition AI</span>
-        </div>
-        {['File', 'Edit', 'Multitrack', 'Clip', 'Effects', 'Favorites', 'View', 'Window', 'Help'].map(menu => (
-          <button key={menu} className="hover:bg-[#444444] px-2 py-0.5 rounded-sm transition-colors">{menu}</button>
-        ))}
-      </div>
+      {/* 1. استدعاء مكون النافذة العائمة المنفصل (سيقرأ البيانات من هذا الملف) */}
+      <EffectModal 
+        activeModal={activeModal} 
+        activeRackEffects={activeRackEffects}
+        updateEffectParam={updateEffectParam}
+        closeModal={closeModal}
+        togglePreviewMode={togglePreviewMode}
+        isPreviewMode={isPreviewMode}
+        isPreviewLoading={isPreviewLoading} // أعدنا مؤشر التحميل لكي تعرف أن السيرفر يعمل
+      />
 
-      {/* 🟢 شريط الأدوات (Tools Ribbon) */}
-      <div className="h-10 bg-[#333333] border-b border-[#111111] flex items-center px-2 justify-between shadow-md z-10">
-        <div className="flex items-center gap-1 bg-[#1e1e1e] p-1 rounded-sm border border-[#222222]">
-          <button className="p-1.5 bg-[#444444] rounded-sm text-white shadow-inner"><MousePointer2 size={14} /></button>
-          <button className="p-1.5 hover:bg-[#444444] rounded-sm text-[#aaaaaa] hover:text-white"><Scissors size={14} /></button>
-          <button className="p-1.5 hover:bg-[#444444] rounded-sm text-[#aaaaaa] hover:text-white"><MoveHorizontal size={14} /></button>
-          <button className="p-1.5 hover:bg-[#444444] rounded-sm text-[#aaaaaa] hover:text-white"><ZoomIn size={14} /></button>
-        </div>
-
-        <div className="flex gap-2">
-           <label className="bg-[#007acc] hover:bg-[#005f9e] text-white px-3 py-1 rounded-sm cursor-pointer border border-[#005f9e] transition-colors">
-            Import Media
-            <input type="file" accept="audio/*" className="hidden" onChange={handleFileUpload} />
-          </label>
-        </div>
-      </div>
-{/* 🚀 زر تطبيق الفلاتر (Render Button) */}
-            <div className="mt-4 pt-4 border-t border-[#333333]">
-              <button 
-                onClick={applyEffects}
-                disabled={isProcessing || !audioFile}
-                className={`w-full py-2 rounded-sm text-[11px] font-bold tracking-wider transition-all shadow-lg
-                  ${isProcessing 
-                    ? 'bg-[#444444] text-[#888888] cursor-not-allowed' 
-                    : !audioFile 
-                      ? 'bg-[#1e1e1e] text-[#555555] border border-[#333333] cursor-not-allowed'
-                      : 'bg-[#007acc] hover:bg-[#005f9e] text-white border border-[#005f9e]'
-                  }`}
-              >
-                {isProcessing ? 'RENDERING AUDIO...' : 'APPLY EFFECTS RACK'}
-              </button>
-            </div>
-      {/* 🟢 مساحة العمل الرئيسية (Main Workspace) */}
-      <div className="flex-1 flex overflow-hidden bg-[#1e1e1e]">
-        
-        {/* اللوحة الجانبية (Docked Panel) */}
-{/* اللوحة الجانبية (Docked Panel) */}
-        <aside className="w-80 bg-[#252526] border-r border-[#111111] flex flex-col z-10 overflow-y-auto">
-          <div className="p-3 border-b border-[#111111] bg-[#1e1e1e]">
-            <h2 className="text-[11px] font-bold text-[#888888] uppercase tracking-widest mb-3">Effects Rack</h2>
-            
-            {/* 🎚️ تحكم الكومبريسور (Compressor) */}
-            <div className="mb-4 bg-[#252526] p-2 border border-[#333333] rounded-sm">
-              <div className="flex justify-between text-[10px] text-white mb-2 font-bold">
-                <span>1. Compressor</span>
-                <span className="text-[#007acc]">Active</span>
-              </div>
-              
-              <div className="flex items-center gap-2 mb-2">
-                <span className="text-[9px] text-[#888888] w-12">Thresh</span>
-                <input 
-                  type="range" min="-40" max="0" step="1" 
-                  value={activeRackEffects.compressor.threshold} 
-                  onChange={(e) => updateEffectParam('compressor', 'threshold', e.target.value)}
-                  className="flex-1 h-1 bg-black rounded-lg appearance-none cursor-pointer accent-[#007acc]" 
-                />
-                <span className="text-[9px] text-white w-8 text-right">{activeRackEffects.compressor.threshold}dB</span>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <span className="text-[9px] text-[#888888] w-12">Ratio</span>
-                <input 
-                  type="range" min="1" max="20" step="0.5" 
-                  value={activeRackEffects.compressor.ratio} 
-                  onChange={(e) => updateEffectParam('compressor', 'ratio', e.target.value)}
-                  className="flex-1 h-1 bg-black rounded-lg appearance-none cursor-pointer accent-[#007acc]" 
-                />
-                <span className="text-[9px] text-white w-8 text-right">{activeRackEffects.compressor.ratio}:1</span>
-              </div>
-            </div>
-
-            {/* 🎚️ تحكم الصدى (Reverb) */}
-            <div className="bg-[#252526] p-2 border border-[#333333] rounded-sm">
-              <div className="flex justify-between text-[10px] text-white mb-2 font-bold">
-                <span>2. Studio Reverb</span>
-                <span className="text-[#007acc]">Active</span>
-              </div>
-              
-              <div className="flex items-center gap-2">
-                <span className="text-[9px] text-[#888888] w-12">Room Size</span>
-                <input 
-                  type="range" min="0" max="1" step="0.1" 
-                  value={activeRackEffects.reverb.room_size} 
-                  onChange={(e) => updateEffectParam('reverb', 'room_size', e.target.value)}
-                  className="flex-1 h-1 bg-black rounded-lg appearance-none cursor-pointer accent-[#007acc]" 
-                />
-                <span className="text-[9px] text-white w-8 text-right">{Math.round(activeRackEffects.reverb.room_size * 100)}%</span>
-              </div>
-            </div>
-
+      {/* 2. الشريط العلوي للمشروع */}
+      <header className="h-10 bg-[#252526] border-b border-[#111111] flex items-center justify-between px-4 shrink-0">
+        <div className="flex items-center gap-6">
+          <div className="text-[12px] m-0 p-0 leading-none select-none">
+            <span className="font-black text-white tracking-widest">ORE DAKE</span>
+            <span className="text-gray-400 font-bold ml-1">Audition AI</span>
           </div>
-        </aside>
+          <nav className="flex gap-4 text-[11px] text-[#aaaaaa] font-medium tracking-wide select-none">
+            {['File', 'Edit', 'Multitrack', 'Clip', 'Effects', 'Favorites', 'View', 'Window', 'Help'].map(item => (
+              <span key={item} className="hover:text-white cursor-pointer transition-colors">{item}</span>
+            ))}
+          </nav>
+        </div>
+        <label className="bg-[#007acc] hover:bg-[#005f9e] px-4 py-1 rounded-sm text-[11px] font-bold tracking-wider cursor-pointer transition-colors text-white shadow-md">
+          Import Media
+          <input type="file" accept="audio/*" onChange={handleFileUpload} className="hidden" />
+        </label>
+      </header>
 
-        {/* منطقة الخط الزمني (Timeline Area) */}
-        <main className="flex-1 flex flex-col relative bg-[#1e1e1e]">
+      {/* 3. شريط الأدوات (المقص والتكبير) */}
+      <div className="h-10 bg-[#1e1e1e] border-b border-[#111111] flex items-center px-4 gap-4 shrink-0">
+        <div className="flex bg-[#252526] rounded-sm border border-[#333333] overflow-hidden">
+          <button className="p-1 hover:bg-[#333333] text-gray-300 transition-colors bg-[#333333]"><MousePointer2 className="w-4 h-4" /></button>
+          <button className="p-1 hover:bg-[#333333] text-gray-400 transition-colors border-l border-[#333333]"><Scissors className="w-4 h-4" /></button>
+          <button className="p-1 hover:bg-[#333333] text-gray-400 transition-colors border-l border-[#333333]"><MoveHorizontal className="w-4 h-4" /></button>
+        </div>
+        <div className="flex bg-[#252526] rounded-sm border border-[#333333] overflow-hidden">
+           <button className="p-1 hover:bg-[#333333] text-gray-400 transition-colors"><ZoomIn className="w-4 h-4" /></button>
+        </div>
+      </div>
+
+      <div className="flex flex-1 overflow-hidden">
+        
+        {/* 4. استدعاء مكون الرف الجانبي المنفصل */}
+        <EffectsSidebar 
+          activeRackEffects={activeRackEffects}
+          updateEffectParam={updateEffectParam}
+          setActiveModal={setActiveModal}
+          applyEffects={applyEffects}
+          isProcessing={isProcessing}
+          audioFile={audioFile}
+          renderProgress={renderProgress}
+        />
+
+        {/* 5. مساحة العمل (الموجة الصوتية) */}
+        <main className="flex-1 bg-[#121212] flex flex-col justify-center items-center relative">
           {audioUrl ? (
-            <SmartAudioTimeline audioUrl={audioUrl} />
+             <div className="w-4/5 p-6 bg-[#1a1a1a] border border-[#2a2a2a] rounded shadow-2xl relative overflow-hidden">
+                {/* عاد المشغل الأساسي للعمل بحرية تامة دون اختطاف من المتصفح! */}
+                <SmartAudioTimeline audioUrl={audioUrl} /> 
+             </div>
           ) : (
-            <div className="flex-1 flex items-center justify-center">
-              <span className="text-[#555555] text-lg font-semibold tracking-widest uppercase">No Media Loaded</span>
-            </div>
+            <h2 className="text-[13px] font-bold tracking-[0.2em] text-[#444444] m-0 p-0 select-none">NO MEDIA LOADED</h2>
           )}
         </main>
       </div>
